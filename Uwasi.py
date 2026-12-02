@@ -32,7 +32,7 @@ except Exception:
 # ==========================================
 # ТВОИ ДАННЫЕ
 # ==========================================
-BOT_TOKEN = os.getenv("BOT_TOKEN", "8505647675:AAEzw6ymrZ-Qota90XyEVtsxxqNt8jTojvw")
+BOT_TOKEN = os.getenv("BOT_TOKEN", "8505647675:AAEKRoFfTIivdpprKqvazRmAaWs_B_Y3eV8")
 CHANNEL_ID = os.getenv("CHANNEL_ID", "-1003989058908")
 CHANNEL_LINK = "https://t.me/CryptoUwasi"
 ADMIN_USERNAME = "@probeable"
@@ -73,11 +73,10 @@ class CheckState(StatesGroup):
     waiting_for_check = State()
 
 # ==========================================
-# БАЗА ДАННЫХ (с поддержкой диска Render)
+# БАЗА ДАННЫХ (Для Render и для локалки)
 # ==========================================
-DB_NAME = "bot_database.db"
-if os.path.exists("/data"):
-    DB_NAME = "/data/bot_database.db"
+# Если мы на Render, используем постоянный диск /data
+DB_NAME = "/data/bot_database.db" if os.path.exists("/data") else "bot_database.db"
 
 def get_conn():
     return sqlite3.connect(DB_NAME, timeout=10)
@@ -442,9 +441,6 @@ def bar(done, total, width=10):
     f = int(width * done / max(total, 1))
     return "▰" * f + "▱" * (width - f)
 
-# ==========================================
-# ИЗМЕНЕННАЯ ФУНКЦИЯ ВЫВОДА РЕЗУЛЬТАТОВ
-# ==========================================
 def results_text(title, checked, total, found, target, secs, state="run"):
     head = {"run": f"<b>🔎 {title}</b>",
             "stop": f"<b>🛑 {title}</b> — остановлено",
@@ -459,7 +455,6 @@ def results_text(title, checked, total, found, target, secs, state="run"):
     
     if found:
         lines.append("")
-        # Выводим найденные ники синим кликабельным текстом
         for u in found:
             lines.append(f"✅ {nick_link(u)} — СВОБОДЕН!")
         lines.append("")
