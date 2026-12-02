@@ -728,4 +728,4 @@ async def check_process(message: Message, state: FSMContext):
     if can_take:
         verdict += "\n<i>⚠️ Это веб-проверка — редкие зарезервированные юзы могут оказаться недоступными.</i>"
     if reserved:
-        verdict = "⏳ <b>Забронирован в боте
+        verdict = "⏳ <b>Забронирован в боте"
