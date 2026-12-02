@@ -76,7 +76,6 @@ class CheckState(StatesGroup):
 # БАЗА ДАННЫХ (с поддержкой диска Render)
 # ==========================================
 DB_NAME = "bot_database.db"
-# Если на Render примонтирован диск /data, используем его, иначе работаем в памяти
 if os.path.exists("/data"):
     DB_NAME = "/data/bot_database.db"
 
@@ -189,7 +188,7 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 WEB_SEM = asyncio.Semaphore(40)
-CONCURRENCY = 15  # СНИЖЕНО ДЛЯ RENDER (чтобы не убивало по памяти)
+CONCURRENCY = 15
 MAX_SEARCH_TIME = 100
 CACHE = {}
 CACHE_TTL_TAKEN = 1800
@@ -443,6 +442,9 @@ def bar(done, total, width=10):
     f = int(width * done / max(total, 1))
     return "▰" * f + "▱" * (width - f)
 
+# ==========================================
+# ИЗМЕНЕННАЯ ФУНКЦИЯ ВЫВОДА РЕЗУЛЬТАТОВ
+# ==========================================
 def results_text(title, checked, total, found, target, secs, state="run"):
     head = {"run": f"<b>🔎 {title}</b>",
             "stop": f"<b>🛑 {title}</b> — остановлено",
@@ -452,8 +454,14 @@ def results_text(title, checked, total, found, target, secs, state="run"):
         lines.append(f"{bar(checked, total)}  <b>{checked}</b>/{total}   ⏱ {secs:.0f} c")
     else:
         lines.append(f"📊 Проверено: <b>{checked}</b>   ⏱ {secs:.0f} c")
+    
     lines.append(f"✅ Найдено: <b>{len(found)}</b> из {target}")
+    
     if found:
+        lines.append("")
+        # Выводим найденные ники синим кликабельным текстом
+        for u in found:
+            lines.append(f"✅ {nick_link(u)} — СВОБОДЕН!")
         lines.append("")
         lines.append("<i>@ник — открыть · ❤️ избранное · ⏳ бронь · 🎁 подарить</i>")
     elif state == "run":
