@@ -48,7 +48,7 @@ dp.include_router(router)
 HTTP = None
 
 # ==========================================
-# ВЕБ-СЕРВЕР ДЛЯ ХОСТИНГА (асинхронный)
+# ВЕБ-СЕРВЕР ДЛЯ ХОСТИНГА (АСИНХРОННЫЙ)
 # ==========================================
 async def health_check(request):
     return web.Response(text="Bot is alive!")
@@ -73,9 +73,12 @@ class CheckState(StatesGroup):
     waiting_for_check = State()
 
 # ==========================================
-# БАЗА ДАННЫХ
+# БАЗА ДАННЫХ (с поддержкой диска Render)
 # ==========================================
 DB_NAME = "bot_database.db"
+# Если на Render примонтирован диск /data, используем его, иначе работаем в памяти
+if os.path.exists("/data"):
+    DB_NAME = "/data/bot_database.db"
 
 def get_conn():
     return sqlite3.connect(DB_NAME, timeout=10)
@@ -186,7 +189,7 @@ HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 WEB_SEM = asyncio.Semaphore(40)
-CONCURRENCY = 30
+CONCURRENCY = 15  # СНИЖЕНО ДЛЯ RENDER (чтобы не убивало по памяти)
 MAX_SEARCH_TIME = 100
 CACHE = {}
 CACHE_TTL_TAKEN = 1800
@@ -728,4 +731,251 @@ async def check_process(message: Message, state: FSMContext):
     if can_take:
         verdict += "\n<i>⚠️ Это веб-проверка — редкие зарезервированные юзы могут оказаться недоступными.</i>"
     if reserved:
-        verdict = "⏳ <b>Забронирован в боте"
+        verdict = "⏳ <b>Забронирован в боте</b>"
+
+    text = (f"<b>🕵️ Досье на</b> {nick_link(word)}\n\n"
+            f"📱 Telegram (веб): {web_txt}\n"
+            f"💎 Fragment: {frag_txt}\n\n"
+            f"━━━━━━━━━━━━━━\n{verdict}")
+    b = InlineKeyboardBuilder()
+    if can_take:
+        b.row(InlineKeyboardButton(text="🔗 Открыть", url=f"https://t.me/{word}"),
+              InlineKeyboardButton(text="❤️ В избранное", callback_data=f"fav_{word}"))
+    b.row(InlineKeyboardButton(text="🔁 Другой ник", callback_data="nav:detector"),
+          InlineKeyboardButton(text="🏠 Меню", callback_data="nav:main"))
+    await safe_edit(wait, text, b.as_markup())
+
+# ==========================================
+# КАРТОЧКА НИКА: ИЗБРАННОЕ / БРОНЬ / ПОДАРОК / ПЕРЕВОД
+# ==========================================
+@router.callback_query(F.data.startswith("fav_"))
+async def add_fav(call: CallbackQuery):
+    username = call.data.split("_", 1)[1]
+    if add_fav_to_db(call.from_user.id, username):
+        await call.answer("✅ Добавлено в избранное!", show_alert=True)
+    else:
+        await call.answer("Уже в избранном.", show_alert=True)
+
+@router.callback_query(F.data.startswith("reserve_"))
+async def reserve_handler(call: CallbackQuery):
+    username = call.data.split("_", 1)[1]
+    if reserve_nick(username, call.from_user.id):
+        await call.answer(f"✅ @{username} забронирован в боте на 5 минут!", show_alert=True)
+    else:
+        await call.answer("❌ Ошибка бронирования. Попробуй позже.", show_alert=True)
+
+@router.callback_query(F.data.startswith("gift_"))
+async def gift_handler(call: CallbackQuery):
+    username = call.data.split("_", 1)[1]
+    ref_link = await create_start_link(bot, str(call.from_user.id))
+    text = (f"🎁 <b>Подари ник {nick_link(username)} другу!</b>\n\n"
+            "Отправь ему ссылку — когда он зайдёт в бота, ты получишь <b>+10 баллов</b>.\n\n"
+            f"<code>{ref_link}</code>")
+    share_url = f"https://t.me/share/url?url={ref_link}&text=Держи свободный ник @{username}! Забирай быстрее: https://t.me/{username}"
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="📤 Поделиться", url=share_url))
+    await call.answer()
+    await call.message.answer(text, reply_markup=b.as_markup(), parse_mode="HTML", disable_web_page_preview=True)
+
+@router.callback_query(F.data.startswith("trans_"))
+async def translate_handler(call: CallbackQuery):
+    word = call.data.split("_", 1)[1]
+    await call.answer("Перевожу...")
+    translation = "Не удалось перевести."
+    try:
+        async with HTTP.get("https://api.mymemory.translated.net/get", params={"q": word, "langpair": "en|ru"}) as r:
+            data = await r.json(content_type=None)
+            if data.get("responseStatus") == 200:
+                translation = data["responseData"]["translatedText"]
+    except Exception:
+        pass
+    await call.message.answer(f"📖 <b>Что значит {nick_link(word)}?</b>\n\n🇬🇧 <b>{html.escape(word)}</b>\n🇷🇺 <b>{html.escape(translation)}</b>",
+                              parse_mode="HTML", disable_web_page_preview=True)
+
+# ==========================================
+# ИЗБРАННОЕ / ОХОТА
+# ==========================================
+async def render_favs(event):
+    favs = get_favs_from_db(event.from_user.id)
+    if not favs:
+        await show(event, "<b>⭐ Избранное</b>\n\nПока пусто. Жми ❤️ под найденными никами.", kb_back())
+        return
+    text = "<b>⭐ Избранное</b>\n\n" + "\n".join(f"• {nick_link(f)}" for f in favs)
+    text += "\n\n<i>«Охота» проверяет, не освободились ли они.</i>"
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="🕵️ Охота", callback_data="hunt_check"),
+          InlineKeyboardButton(text="🗑 Очистить", callback_data="clear_all_favs"))
+    b.row(InlineKeyboardButton(text="🔙 Меню", callback_data="nav:main"))
+    await show(event, text, b.as_markup())
+
+@router.callback_query(F.data == "nav:favs")
+async def nav_favs(call: CallbackQuery):
+    await call.answer()
+    await render_favs(call)
+
+@router.callback_query(F.data == "clear_all_favs")
+async def clear_all_favs_handler(call: CallbackQuery):
+    await call.answer()
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="✅ Да, удалить всё", callback_data="confirm_clear_favs"))
+    b.row(InlineKeyboardButton(text="❌ Отмена", callback_data="nav:favs"))
+    await show(call, "⚠️ <b>Удалить ВСЕ избранные ники?</b>", b.as_markup())
+
+@router.callback_query(F.data == "confirm_clear_favs")
+async def confirm_clear_favs_handler(call: CallbackQuery):
+    clear_favs_from_db(call.from_user.id)
+    await call.answer()
+    await show(call, "✅ <b>Избранное очищено.</b>", kb_back())
+
+@router.callback_query(F.data == "hunt_check")
+async def hunt_check_cb(call: CallbackQuery):
+    await call.answer()
+    favs = get_favs_from_db(call.from_user.id)
+    if not favs:
+        await show(call, "<b>🕵️ Охота</b>\n\nВ избранном пусто — сначала добавь ники.", kb_back())
+        return
+    await show(call, f"🕵️ <i>Проверяю {len(favs)} ников из избранного...</i>")
+    results = await asyncio.gather(*(check_username(f) for f in favs))
+    freed = [f for f, st in zip(favs, results) if is_free(st)]
+    if freed:
+        text = "<b>🎉 Освободились:</b>\n\n" + "\n".join(f"✅ {nick_link(f)}" for f in freed)
+    else:
+        text = f"<b>😔 Пока все {len(favs)} заняты.</b>\nПопробуй позже."
+    await show(call, text, kb_back([[InlineKeyboardButton(text="⭐ Избранное", callback_data="nav:favs")]]))
+
+# ==========================================
+# ПРОФИЛЬ / РЕФЕРАЛЫ / АДМИНКА
+# ==========================================
+async def render_profile(event):
+    user_id = event.from_user.id
+    stats = get_referral_stats()
+    my_count, place = 0, "—"
+    for i, (uid, count, _name) in enumerate(stats, 1):
+        if uid == user_id:
+            my_count, place = count, f"#{i}"
+            break
+    ref_link = await create_start_link(bot, str(user_id))
+    text = (f"<b>👤 Профиль</b>\n\n"
+            f"👥 Друзей приглашено: <b>{my_count}</b>\n"
+            f"💎 Баллов: <b>{my_count * 10}</b>\n"
+            f"🏅 Место в гонке: <b>{place}</b>\n"
+            f"⭐ В избранном: <b>{len(get_favs_from_db(user_id))}</b>\n\n"
+            f"🔗 <b>Твоя ссылка:</b>\n<code>{ref_link}</code>")
+    await show(event, text, kb_back())
+
+@router.callback_query(F.data == "nav:profile")
+async def nav_profile(call: CallbackQuery):
+    await call.answer()
+    await render_profile(call)
+
+async def render_ref(event):
+    stats = get_referral_stats()
+    text = ("<b>🏆 Гонка рефералов — 350 STARS</b>\n\n"
+            "За каждого друга <b>+10 баллов</b>. Лидер забирает приз.\n"
+            f"📩 Победителю писать: {ADMIN_USERNAME}\n\n<b>Таблица лидеров:</b>\n")
+    if not stats:
+        text += "Пока никого — стань первым!"
+    else:
+        medals = ["🥇", "🥈", "🥉"]
+        for i, (uid, count, name) in enumerate(stats[:10], 1):
+            m = medals[i - 1] if i <= 3 else "🔹"
+            text += f"{m} {i}. {html.escape(str(name))} — <b>{count * 10}</b> б. ({count} друз.)\n"
+    ref_link = await create_start_link(bot, str(event.from_user.id))
+    share_url = f"https://t.me/share/url?url={ref_link}&text=Ищу свободные юзы в Telegram — залетай!"
+    await show(event, text, kb_back([[InlineKeyboardButton(text="📤 Пригласить друга", url=share_url)]]))
+
+@router.callback_query(F.data == "nav:ref")
+async def nav_ref(call: CallbackQuery):
+    await call.answer()
+    await render_ref(call)
+
+@router.callback_query(F.data == "nav:admin")
+async def nav_admin(call: CallbackQuery):
+    if call.from_user.id != SECRET_ADMIN_ID:
+        await call.answer()
+        return
+    await call.answer()
+    text = ("<b>⚙️ Админ-панель</b>\n\n"
+            f"👥 Пользователей: <b>{len(get_all_users_from_db())}</b>\n"
+            f"🔎 Активных поисков: <b>{len(ACTIVE)}</b>\n"
+            f"🗂 Кэш проверок: <b>{len(CACHE)}</b>\n"
+            f"{mode_line()}")
+    b = InlineKeyboardBuilder()
+    b.row(InlineKeyboardButton(text="👥 Список юзеров", callback_data="admin_users"),
+          InlineKeyboardButton(text="🏁 Рефералы", callback_data="admin_stats"))
+    b.row(InlineKeyboardButton(text="🔙 Меню", callback_data="nav:main"))
+    await show(call, text, b.as_markup())
+
+@router.callback_query(F.data == "admin_users")
+async def admin_users_handler(call: CallbackQuery):
+    if call.from_user.id != SECRET_ADMIN_ID:
+        return
+    await call.answer()
+    users = get_all_users_from_db()
+    text = f"<b>👥 Всего юзеров:</b> {len(users)}\n\nПоследние 20:\n"
+    for uid, name in users[-20:]:
+        text += f"• {html.escape(str(name))} (<code>{uid}</code>)\n"
+    await call.message.answer(text, parse_mode="HTML")
+
+@router.callback_query(F.data == "admin_stats")
+async def admin_stats_handler(call: CallbackQuery):
+    if call.from_user.id != SECRET_ADMIN_ID:
+        return
+    await call.answer()
+    stats = get_referral_stats()
+    text = "<b>🏁 Статистика рефералов</b>\n\n"
+    if not stats:
+        text += "Пока пусто."
+    else:
+        for i, (uid, count, name) in enumerate(stats[:10], 1):
+            text += f"{i}. {html.escape(str(name))} (<code>{uid}</code>) — {count}\n"
+    await call.message.answer(text, parse_mode="HTML")
+
+# ==========================================
+# ЗАПАСНОЙ ХЕНДЛЕР
+# ==========================================
+@router.message(F.chat.type == "private")
+async def fallback_handler(message: Message):
+    await install_reply_kb(message)
+    await message.answer(main_text(), reply_markup=kb_main(message.from_user.id == SECRET_ADMIN_ID), parse_mode="HTML")
+
+# ==========================================
+# ЗАПУСК И ОБРАБОТКА СИГНАЛОВ
+# ==========================================
+async def main():
+    global HTTP
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, lambda: asyncio.create_task(shutdown()))
+
+    HTTP = aiohttp.ClientSession(
+        timeout=aiohttp.ClientTimeout(total=6),
+        headers=HEADERS,
+        connector=aiohttp.TCPConnector(limit=100, ttl_dns_cache=300),
+    )
+    
+    await start_web_server()
+    
+    await bot.set_my_commands([BotCommand(command="start", description="Запустить бота"),
+                               BotCommand(command="menu", description="Главное меню")])
+    
+    print("БОТ ЗАПУЩЕН И ГОТОВ К РАБОТЕ!")
+    try:
+        await dp.start_polling(bot, polling_timeout=30, handle_as_tasks=True)
+    except Exception as e:
+        print(f"Ошибка при работе бота: {e}")
+    finally:
+        await HTTP.close()
+
+async def shutdown():
+    print("Получен сигнал остановки (SIGTERM). Завершаю работу...")
+    await bot.session.close()
+    if HTTP:
+        await HTTP.close()
+    sys.exit(0)
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except (KeyboardInterrupt, SystemExit):
+        pass
